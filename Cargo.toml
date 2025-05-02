@@ -1,0 +1,7 @@
+[package]
+name = "unnamed_cil_lang_project"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cilly = "0.1.1"
