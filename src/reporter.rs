@@ -28,6 +28,7 @@ pub struct Reporter {
     pub highlighter: Highlighter,
     pub link_display_text: Option<String>,
     pub show_related_as_nested: bool,
+    pub with_help: bool,
 }
 
 impl Reporter {
@@ -50,6 +51,7 @@ impl Reporter {
             highlighter: Highlighter,
             link_display_text: None,
             show_related_as_nested: false,
+            with_help: true,
         }
     }
 
@@ -71,6 +73,7 @@ impl Reporter {
             highlighter: Highlighter,
             link_display_text: None,
             show_related_as_nested: false,
+            with_help: true,
         }
     }
 
@@ -326,11 +329,22 @@ impl Reporter {
             opts = opts.word_splitter(word_splitter);
         }
 
-        writeln!(f, "{}", self.wrap(&diagnostic.to_string(), opts))?;
+        let wrapped = self.wrap(&diagnostic.to_string(), opts);
+        writeln!(f, "{}", wrapped)?;
 
         if !self.with_cause_chain {
             return Ok(());
         }
+
+        let mut inner_renderer = self.clone();
+        // Don't print footer for inner errors
+        inner_renderer.footer = None;
+        // Help is not technically part of the footer, but should be
+        inner_renderer.with_help = false;
+        // Cause chains are already flattened, so don't double-print the nested error
+        inner_renderer.with_cause_chain = false;
+        // Since everything from here on is indented, shrink the virtual terminal
+        inner_renderer.termwidth -= rest_indent.width();
 
         if let Some(mut cause_iter) = diagnostic
             .diagnostic_source()
@@ -340,6 +354,7 @@ impl Reporter {
         {
             while let Some(error) = cause_iter.next() {
                 let is_last = cause_iter.peek().is_none();
+
                 let char = if !is_last {
                     self.theme.characters.lcross
                 } else {
@@ -351,16 +366,9 @@ impl Reporter {
                 )
                 .style(severity_style)
                 .to_string();
-                let rest_indent = format!(
-                    "  {}   ",
-                    if is_last {
-                        ' '
-                    } else {
-                        self.theme.characters.vbar
-                    }
-                )
-                .style(severity_style)
-                .to_string();
+                let rest_indent = (if is_last { "      " } else { "" })
+                    .style(severity_style)
+                    .to_string();
                 let mut opts = textwrap::Options::new(width)
                     .initial_indent(&initial_indent)
                     .subsequent_indent(&rest_indent)
@@ -376,21 +384,16 @@ impl Reporter {
                     ErrorKind::Diagnostic(diag) => {
                         let mut inner = String::new();
 
-                        let mut inner_renderer = self.clone();
-                        // Don't print footer for inner errors
-                        inner_renderer.footer = None;
-                        // Cause chains are already flattened, so don't double-print the nested error
-                        inner_renderer.with_cause_chain = false;
-                        // Since everything from here on is indented, shrink the virtual terminal
-                        inner_renderer.termwidth -= rest_indent.width();
                         inner_renderer.render_report_inner(&mut inner, diag, src)?;
 
                         // If there was no header, remove the leading newline
                         let inner = inner.trim_start_matches('\n');
-                        writeln!(f, "{}", self.wrap(inner, opts))?;
+                        let wrapped = self.wrap(inner, opts);
+
+                        write!(f, "{}", wrapped)?;
                     }
                     ErrorKind::StdError(err) => {
-                        writeln!(f, "{}", self.wrap(&err.to_string(), opts))?;
+                        write!(f, "{}", self.wrap(&err.to_string(), opts))?;
                     }
                 }
             }
@@ -400,22 +403,47 @@ impl Reporter {
     }
 
     fn render_footer(&self, f: &mut impl fmt::Write, diagnostic: &(dyn Diagnostic)) -> fmt::Result {
-        if let Some(help) = diagnostic.help() {
-            let width = self.termwidth.saturating_sub(2);
-            let initial_indent = "  help: ".style(self.theme.styles.help).to_string();
-            let mut opts = textwrap::Options::new(width)
-                .initial_indent(&initial_indent)
-                .subsequent_indent("        ")
-                .break_words(self.break_words);
-            if let Some(word_separator) = self.word_separator {
-                opts = opts.word_separator(word_separator);
-            }
-            if let Some(word_splitter) = self.word_splitter.clone() {
-                opts = opts.word_splitter(word_splitter);
-            }
-
-            writeln!(f, "{}", self.wrap(&help.to_string(), opts))?;
+        if !self.with_help {
+            return Ok(());
         }
+
+        let mut is_first = true;
+        if let Some(cause_iter) = diagnostic
+            .diagnostic_source()
+            .map(DiagnosticChain::from_diagnostic)
+            .or_else(|| diagnostic.source().map(DiagnosticChain::from_stderror))
+            .map(|it| it.peekable())
+        {
+            for error in cause_iter {
+                match error {
+                    ErrorKind::Diagnostic(diagnostic) => {
+                        if let Some(help) = diagnostic.help() {
+                            let width = self.termwidth.saturating_sub(2);
+                            let mut initial_indent =
+                                "  help: ".style(self.theme.styles.help).to_string();
+                            if !is_first { initial_indent.insert_str(0, "      ") };
+                            let mut opts = textwrap::Options::new(width)
+                                .initial_indent(&initial_indent)
+                                .subsequent_indent("        ")
+                                .break_words(self.break_words);
+                            if let Some(word_separator) = self.word_separator {
+                                opts = opts.word_separator(word_separator);
+                            }
+                            if let Some(word_splitter) = self.word_splitter.clone() {
+                                opts = opts.word_splitter(word_splitter);
+                            }
+
+                            let wrapped = self.wrap(&help.to_string(), opts);
+                            writeln!(f, "{}", wrapped)?;
+                        }
+                    }
+                    ErrorKind::StdError(_) => (),
+                }
+
+                is_first = false;
+            }
+        }
+
         Ok(())
     }
 

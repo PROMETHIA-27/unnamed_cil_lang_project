@@ -1,0 +1,378 @@
+use std::fmt::Display;
+
+use miette::{Diagnostic, SourceOffset, SourceSpan};
+use pomelo::pomelo;
+
+pub use parser::*;
+use snafu::Snafu;
+
+#[derive(Debug)]
+pub struct Ast {
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug)]
+pub enum Item {
+    FunctionDef(FunctionDef),
+    FunctionDefError(FunctionDefError),
+    Error(ParseError),
+}
+
+#[derive(Debug)]
+pub struct FunctionDef {
+    pub name: String,
+    pub body: Expr,
+    pub return_type: Option<Spanned<String>>,
+}
+
+#[derive(Debug)]
+pub enum Expr {
+    Literal(Const),
+    Return(Option<Box<Expr>>),
+    Error(ParseError),
+    Add(Box<Expr>, Box<Expr>),
+    Subtract(Box<Expr>, Box<Expr>),
+    Multiply(Box<Expr>, Box<Expr>),
+    Divide(Box<Expr>, Box<Expr>),
+    Modulo(Box<Expr>, Box<Expr>),
+}
+
+#[derive(Debug)]
+pub enum Const {
+    Number(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ExpectedTokens(Vec<&'static str>);
+
+impl From<Vec<&'static str>> for ExpectedTokens {
+    fn from(value: Vec<&'static str>) -> Self {
+        ExpectedTokens(value)
+    }
+}
+
+impl std::fmt::Display for ExpectedTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut output = String::new();
+
+        for &token in &self.0 {
+            let display_str = match token {
+                "Number" => "a number",
+                "Ident" => "an identifier",
+                "Whitespace" => "whitespace",
+                "Equals" => "`=`",
+                "Lambdarrow" => "`=>`",
+                "Func" => "`func`",
+                "RArrow" => "`->`",
+                "LParen" => "`(`",
+                "RParen" => "`)`",
+                "Return" => "`return`",
+                "Plus" => "`+`",
+                "Minus" => "`+`",
+                "Asterisk" => "`*`",
+                "Slash" => "`/`",
+                "Modulo" => "`%`",
+                "Semicolon" => "`;`",
+                "Invalid" => "`{ERROR}`",
+                _ => unreachable!(
+                    "the language author forgot to add the token `{token}` to the display string list"
+                ),
+            };
+
+            if output.is_empty() {
+                if self.0.len() > 1 {
+                    output.push_str("one of ");
+                }
+
+                output.push_str(display_str);
+            } else {
+                output.push_str(", ");
+                output.push_str(display_str);
+            }
+        }
+
+        f.write_str(&output)
+    }
+}
+
+#[derive(Clone, Diagnostic, Debug, Snafu)]
+pub enum ParseError {
+    #[snafu(display("expected {expected}; got `{token}`"))]
+    UnexpectedToken {
+        #[label("unexpected token")]
+        span: Span,
+        token: String,
+        expected: ExpectedTokens,
+    },
+    #[snafu(display("expected {expected}; got invalid token `{token}`"))]
+    #[diagnostic(help("remove `{token}`"))]
+    InvalidToken {
+        #[label("invalid token")]
+        span: Span,
+        token: String,
+        expected: ExpectedTokens,
+    },
+    #[snafu(display("parser encountered an unrecoverable error"))]
+    Unrecoverable,
+    #[snafu(display("stack overflowed while parsing"))]
+    StackOverflow,
+    #[snafu(display("unexpected end of file"))]
+    EndOfInput,
+}
+
+#[derive(Clone, Diagnostic, Debug, Snafu)]
+pub enum FunctionDefError {
+    #[snafu(display("invalid function name"))]
+    Name {
+        #[diagnostic_source]
+        source: ParseError,
+    },
+    #[snafu(display("function missing parameter list"))]
+    LParen {
+        #[diagnostic_source]
+        source: ParseError,
+    },
+    #[snafu(display("unmatched parenthesis in function parameter list"))]
+    RParen {
+        #[diagnostic_source]
+        source: ParseError,
+    },
+    #[snafu(display("invalid function return type"))]
+    ReturnType {
+        #[diagnostic_source]
+        source: ParseError,
+    },
+    #[snafu(display("missing `=>` after function"))]
+    Lambdarrow {
+        #[diagnostic_source]
+        source: ParseError,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Span {
+    start: u32,
+    end: u32,
+}
+
+impl From<Span> for SourceSpan {
+    fn from(value: Span) -> Self {
+        SourceSpan::new(
+            SourceOffset::from(value.start as usize),
+            (value.end - value.start) as usize,
+        )
+    }
+}
+
+impl From<logos::Span> for Span {
+    fn from(value: logos::Span) -> Self {
+        Span {
+            start: value.start.try_into().unwrap(),
+            end: value.end.try_into().unwrap(),
+        }
+    }
+}
+
+pub fn span(start: usize, end: usize) -> Span {
+    Span {
+        start: start.try_into().unwrap(),
+        end: end.try_into().unwrap(),
+    }
+}
+
+#[derive(Debug)]
+pub struct Spanned<T>(Span, T);
+
+impl<T> From<(Span, T)> for Spanned<T> {
+    fn from(value: (Span, T)) -> Self {
+        Spanned(value.0, value.1)
+    }
+}
+
+impl Display for Span {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_fmt(format_args!("{}..{}", self.start, self.end))
+    }
+}
+
+pomelo! {
+    %include {
+        use super::*;
+        use logos::Logos;
+
+        impl<'s> std::fmt::Display for Token<'s> {
+            fn fmt(&self, fmt: &mut std::fmt::Formatter) -> Result<(), std::fmt::Error> {
+                match self {
+                    Token::Number((_, num)) => fmt.write_str(num),
+                    Token::Ident((_, ident)) => fmt.write_str(ident),
+                    Token::Whitespace((_, _)) => fmt.write_str(" "),
+                    Token::Semicolon(_) => fmt.write_str(";"),
+                    Token::Equals(_) => fmt.write_str("="),
+                    Token::Lambdarrow(_) => fmt.write_str("=>"),
+                    Token::RArrow(_) => fmt.write_str("->"),
+                    Token::Func(_) => fmt.write_str("func"),
+                    Token::LParen(_) => fmt.write_str("("),
+                    Token::RParen(_) => fmt.write_str(")"),
+                    Token::Return(_) => fmt.write_str("return"),
+                    Token::Plus(_) => fmt.write_str("+"),
+                    Token::Minus(_) => fmt.write_str("-"),
+                    Token::Asterisk(_) => fmt.write_str("*"),
+                    Token::Slash(_) => fmt.write_str("/"),
+                    Token::Modulo(_) => fmt.write_str("%"),
+                    Token::Invalid((_, tok)) => fmt.write_str(tok),
+                }
+            }
+        }
+
+        fn span<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> (Span, &'s str) {
+            let slice = lex.slice();
+            let span = lex.span().into();
+            (span, slice)
+        }
+
+        fn only_span<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Span {
+            lex.span().into()
+        }
+    }
+
+    %error ParseError;
+    %syntax_error {
+        match token {
+            Some(token @ Token::Invalid(tok)) => Ok(ParseError::InvalidToken {
+                span: *token.extra(),
+                token: token.to_string(),
+                expected: expected.clone().into(),
+            }),
+            Some(token) => Ok(ParseError::UnexpectedToken {
+                span: *token.extra(),
+                token: token.to_string(),
+                expected: expected.clone().into(),
+            }),
+            None => Err(ParseError::EndOfInput),
+        }
+    }
+    %parse_fail {
+        UnrecoverableSnafu.fail::<()>().unwrap_err()
+    }
+    %stack_overflow {
+        StackOverflowSnafu.fail::<()>().unwrap_err()
+    }
+
+    %extra_token Span;
+
+    %token
+    #[derive(Debug, Logos, PartialEq, Eq)]
+    pub enum Token<'s> {};
+
+    // !! Remember to update `ExpectedTokens`'s `Display` impl when adding new tokens
+    %type #[regex(r"[0-9]+", span)] Number &'s str;
+    %type #[regex(r"[a-zA-Z0-9_]*[a-zA-Z_][a-zA-Z0-9_]*", span)] Ident &'s str;
+    %type #[regex(r"\s+", span)] Whitespace &'s str;
+
+    %type #[token("func", only_span)] Func;
+    %type #[token("return", only_span)] Return;
+
+    %type #[token("(", only_span)] LParen;
+    %type #[token(")", only_span)] RParen;
+    %type #[token("=", only_span)] Equals;
+    %type #[token("+", only_span)] Plus;
+    %type #[token("-", only_span)] Minus;
+    %type #[token("*", only_span)] Asterisk;
+    %type #[token("/", only_span)] Slash;
+    %type #[token("%", only_span)] Modulo;
+    %type #[token(";", only_span)] Semicolon;
+    %type #[token("->", only_span)] RArrow;
+    %type #[token("=>", only_span)] Lambdarrow;
+
+    %type Invalid &'s str;
+
+    %type ast Ast;
+    %type items Ast;
+    %type item Item;
+    %type function_def Result<FunctionDef, FunctionDefError>;
+    %type function_return_type (Span, String);
+    %type expr Expr;
+    %type atom Expr;
+    %type constant Const;
+    %type error ParseError;
+
+    %left Plus Minus;
+    %left Asterisk Slash Modulo;
+
+    ast ::= items;
+
+    items ::= item(item) { Ast { items: vec![item] } }
+    items ::= items(mut ast) item(item) { ast.items.push(item); ast }
+
+    item ::= function_def(def) {
+        match def {
+            Ok(def) => Item::FunctionDef(def),
+            Err(err) => Item::FunctionDefError(err),
+        }
+    }
+
+    // function error cases
+    item ::= Func error(source) { Item::FunctionDefError(FunctionDefError::Name { source }) }
+    item ::= Func Ident(name) error(source) { Item::FunctionDefError(FunctionDefError::LParen { source }) }
+    item ::= Func Ident(name) LParen error(source) { Item::FunctionDefError(FunctionDefError::RParen { source }) }
+    item ::= Func Ident(name) LParen RParen function_return_type?(return_type) error(source) {
+        Item::FunctionDefError(FunctionDefError::Lambdarrow { source })
+    }
+
+    item ::= error(err) { Item::Error(err) }
+
+    function_def ::= Func Ident(name) LParen RParen function_return_type?(return_type) Lambdarrow expr(body) {
+        Ok(FunctionDef {
+            name: name.1.into(),
+            body,
+            return_type: return_type.map(Into::into),
+        })
+    }
+
+    function_return_type ::= RArrow Ident((span, return_type)) {
+        (span, return_type.to_string())
+    }
+
+    expr ::= expr(lhs) Plus expr(rhs) { Expr::Add(Box::new(lhs), Box::new(rhs)) }
+    expr ::= expr(lhs) Minus expr(rhs) { Expr::Subtract(Box::new(lhs), Box::new(rhs)) }
+    expr ::= expr(lhs) Asterisk expr(rhs) { Expr::Multiply(Box::new(lhs), Box::new(rhs)) }
+    expr ::= expr(lhs) Slash expr(rhs) { Expr::Divide(Box::new(lhs), Box::new(rhs)) }
+    expr ::= expr(lhs) Modulo expr(rhs) { Expr::Modulo(Box::new(lhs), Box::new(rhs)) }
+    expr ::= Asterisk expr(value) { value }
+    expr ::= atom;
+
+    atom ::= constant(value) { Expr::Literal(value) }
+    atom ::= Return LParen expr?(value) RParen { Expr::Return(value.map(Box::new)) }
+    atom ::= error(err) { Expr::Error(err) }
+
+    constant ::= Number(value) { Const::Number(value.1.to_string()) }
+}
+
+#[cfg(test)]
+mod test {
+    use logos::Logos;
+
+    use crate::parsing::span;
+
+    use super::parser::Token;
+
+    macro_rules! source_produces_tokens {
+        ($src:expr, $($toks:expr)*) => {
+            use Token::*;
+            let lexer = Token::lexer($src);
+            assert_eq!(
+                &lexer.filter(|tok| !matches!(tok, Ok(Token::Whitespace(_)))).collect::<Result<Vec<_>, _>>().unwrap()[..],
+                &[$($toks),*]
+            )
+        };
+    }
+
+    #[test]
+    fn return_12() {
+        source_produces_tokens!(
+            "func foo() = 12",
+            Func(span(0,4)) Ident((span(5,8), "foo")) LParen(span(8,9)) RParen(span(9,10))
+            Equals(span(11,12)) Number((span(13,15), "12"))
+        );
+    }
+}

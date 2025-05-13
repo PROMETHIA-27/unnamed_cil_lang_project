@@ -4,4 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-cilly = "0.1.1"
+boxcar = "0.2.11"
+cilly = { git = "https://github.com/PROMETHIA-27/rustc_codegen_clr.git", version = "0.1.1" }
+logos = "0.15.0"
+miette = { version = "7.6.0", features = ["fancy"] }
+owo-colors = "4.2.0"
+pomelo = { git = "https://github.com/PROMETHIA-27/pomelo.git", version = "0.2.0" }
+scc = "2.3.4"
+snafu = "0.8.5"
+textwrap = { version = "0.16.2", default-features = false }
+unicode-width = "0.2.0"
+variadics_please = "1.1.0"
