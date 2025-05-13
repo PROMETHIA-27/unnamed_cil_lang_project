@@ -9,7 +9,17 @@ use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut, Index, IndexMut};
 use std::rc::Rc;
 
+use impls::{IntoQueryBox, QueryCache};
+use memo::MemoKey;
+use tables::{Dependencies, Revision, Table, Tables};
 use variadics_please::all_tuples_with_size;
+
+mod impls;
+mod memo;
+mod query;
+mod tables;
+
+pub use query::Query;
 
 // TODO: Reuse allocations throughout the module, don't allocate every query for example
 pub struct Database {
@@ -209,96 +219,6 @@ impl<T: 'static> Id<T> {
     }
 }
 
-pub struct Query<'db> {
-    db: &'db mut Database,
-    memo_key: MemoKey,
-}
-
-impl<'db> Query<'db> {
-    #[inline]
-    pub fn query<Q, A, const ARG_ARITY: usize>(
-        &mut self,
-        query: Q,
-        args: Q::ArgIds,
-    ) -> Id<Q::Result>
-    where
-        Q: 'static,
-        A: 'static,
-        Q: IntoQueryBox<A, TypelessArgs = [TypelessId; ARG_ARITY]>,
-    {
-        self.db.query(query, args)
-    }
-
-    #[inline]
-    pub fn get<T: 'static>(&self, id: Id<T>) -> &T {
-        self.db.get(id)
-    }
-
-    fn finish<T: 'static>(mut self, value: T) -> Id<T> {
-        if let Some(id) = self.db.memo.read(&self.memo_key, |_, v| *v) {
-            let table = self.db.tables.get_typed_table::<T>();
-            *table.rows.get_mut(id.index()).unwrap() = value;
-            self.memo_key.arguments.clear();
-            self.db.typeless_id_vec_pool.push(self.memo_key.arguments);
-            id.typed().unwrap()
-        } else {
-            let id = self.db.insert(value, &self.memo_key.arguments[..]);
-            self.db.rev_memo.upsert(id.typeless(), self.memo_key.query);
-            assert!(self.db.memo.insert(self.memo_key, id.typeless()).is_ok());
-            id
-        }
-    }
-}
-
-#[derive(Hash, PartialEq, Eq)]
-struct MemoKey {
-    query: TypeId,
-    // TODO: This could be a smallvec (or equivalent)
-    arguments: Vec<TypelessId>,
-}
-
-struct Memoized {
-    id: TypelessId,
-    revision: Revision,
-}
-
-type QueryCompute = Rc<dyn QueryFunction>;
-type QueryCache = Rc<scc::HashMap<TypeId, QueryCompute>>;
-
-#[derive(Default)]
-struct Tables {
-    tables: boxcar::Vec<Box<dyn DynTable>>,
-    ty_map: RefCell<HashMap<TypeId, usize>>,
-}
-
-impl Index<TypeId> for Tables {
-    type Output = dyn DynTable;
-
-    fn index(&self, index: TypeId) -> &Self::Output {
-        let index = self.ty_map.borrow()[&index];
-        &*self.tables[index]
-    }
-}
-
-impl IndexMut<TypeId> for Tables {
-    fn index_mut(&mut self, index: TypeId) -> &mut Self::Output {
-        let index = self.ty_map.borrow()[&index];
-        &mut **self.tables.get_mut(index).unwrap()
-    }
-}
-
-impl Tables {
-    fn get_typed_table_ref<T: 'static>(&self) -> &Table<T> {
-        let table = &self[TypeId::of::<T>()];
-        (table as &dyn Any).downcast_ref::<Table<T>>().unwrap()
-    }
-
-    fn get_typed_table<T: 'static>(&mut self) -> &mut Table<T> {
-        let table = &mut self[TypeId::of::<T>()];
-        (table as &mut dyn Any).downcast_mut::<Table<T>>().unwrap()
-    }
-}
-
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub struct TypelessId {
     index: u32,
@@ -321,151 +241,6 @@ impl TypelessId {
         usize::try_from(self.index).unwrap()
     }
 }
-
-struct Table<T> {
-    rows: Vec<T>,
-    dependencies: Vec<Dependencies>,
-    revision: Vec<Revision>,
-}
-
-impl<T> Table<T> {
-    fn new() -> Table<T> {
-        Table {
-            rows: vec![],
-            dependencies: vec![],
-            revision: vec![],
-        }
-    }
-}
-
-trait DynTable: Any {
-    fn dependencies_ref(&self) -> &Vec<Dependencies>;
-
-    fn revision_ref(&self) -> &Vec<Revision>;
-}
-
-impl<T: 'static> DynTable for Table<T> {
-    fn dependencies_ref(&self) -> &Vec<Dependencies> {
-        &self.dependencies
-    }
-
-    fn revision_ref(&self) -> &Vec<Revision> {
-        &self.revision
-    }
-}
-
-// TODO: this could be a Vec type that doesn't allocate for small counts (e.g. smallvec)
-struct Dependencies(Vec<TypelessId>);
-
-impl Dependencies {
-    fn new() -> Self {
-        Dependencies(vec![])
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Revision {
-    // the last time this item changed
-    last_changed: u32,
-    // the last time we verified that this item is up-to-date
-    last_verified: u32,
-}
-
-impl Revision {
-    fn new(revision: u32) -> Self {
-        Self {
-            last_changed: revision,
-            last_verified: revision,
-        }
-    }
-}
-
-pub struct QueryBox<T, F> {
-    f: F,
-    _phantom: PhantomData<fn(T)>,
-}
-
-pub trait QueryFunction {
-    fn invoke(&self, db: &mut Database, args: &[TypelessId]) -> TypelessId;
-}
-
-pub trait IntoQueryBox<T> {
-    type Query: QueryFunction;
-    type ArgIds;
-    type TypelessArgs;
-    type Result;
-
-    fn strip_args(args: Self::ArgIds) -> Self::TypelessArgs;
-
-    fn into_query(self) -> Self::Query;
-}
-
-macro_rules! typed_ids {
-    ($index:expr, $db:expr, $arguments:expr,) => {};
-
-    ($index:expr, $db:expr, $arguments:expr, $T:ident, $id:ident, $($restT:ident, $restt:ident,)*) => {
-        let $id = $arguments[$index].typed::<$T>().unwrap();
-        typed_ids!($index + 1, $db, $arguments, $($restT, $restt,)*);
-    };
-}
-
-macro_rules! impl_query_function {
-    ( $N:expr, $(($T:ident, $id:ident, $t:ident)),* ) => {
-        impl<$($T,)* R, F> QueryFunction for QueryBox<($($T,)*), F>
-        where
-            $(
-                $T: 'static,
-            )*
-            R: 'static,
-            F: IntoQueryBox<($($T,)*)>,
-            F: Fn(&mut Query, $(Id<$T>,)*) -> R + 'static
-        {
-            fn invoke(&self, db: &mut Database, args: &[TypelessId]) -> TypelessId {
-                let mut arguments = db.typeless_id_vec_pool.pop().unwrap_or_default();
-                arguments.extend_from_slice(args);
-
-                typed_ids!(0, db, arguments, $($T, $id,)*);
-
-                let memo_key = MemoKey {
-                    query: TypeId::of::<F>(),
-                    arguments,
-                };
-                let mut query = Query { db, memo_key };
-
-                let value = (self.f)(&mut query, $($id),*);
-
-                query.finish(value).typeless()
-            }
-        }
-
-        impl<F, $($T,)* R> IntoQueryBox<($($T,)*)> for F
-        where
-            $(
-                $T: 'static,
-            )*
-            R: 'static,
-            F: Fn(&mut Query, $(Id<$T>,)*) -> R + 'static,
-        {
-            type Query = QueryBox<($($T,)*), F>;
-            type ArgIds = ($(Id<$T>,)*);
-            type TypelessArgs = [TypelessId; $N];
-            type Result = R;
-
-            fn strip_args(($($id,)*): Self::ArgIds) -> Self::TypelessArgs {
-                [$($id.typeless(),)*]
-            }
-
-            fn into_query(self) -> Self::Query {
-                QueryBox {
-                    f: self,
-                    _phantom: PhantomData,
-                }
-            }
-        }
-    };
-}
-
-all_tuples_with_size!(impl_query_function, 0, 15, T, id, t);
 
 #[cfg(test)]
 mod test {
