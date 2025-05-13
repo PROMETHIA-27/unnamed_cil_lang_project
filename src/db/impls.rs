@@ -7,11 +7,11 @@ use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut, Index, IndexMut};
 use std::rc::Rc;
 
-use variadics_please::all_tuples_with_size;
+use variadics_please::{all_tuples, all_tuples_enumerated, all_tuples_with_size};
 
 use super::memo::MemoKey;
 use super::query::Query;
-use super::{Database, Id, TypelessId};
+use super::{Database, Id, IdTuple, TypelessId};
 
 pub struct QueryBox<T, F> {
     f: F,
@@ -102,3 +102,46 @@ macro_rules! impl_query_function {
 }
 
 all_tuples_with_size!(impl_query_function, 0, 15, T, id, t);
+
+macro_rules! id_tuple_checks {
+    ( $self:ident $n:tt, $($restN:tt),* ) => {
+        id_tuple_checks!(#inner $self $n $($restN),*);
+    };
+
+    (#inner $self:ident) => {};
+
+    (#inner $self:ident $n1:tt $( $restN:tt ),* ) => {
+        $(
+            if $self.$n1 == $self.$restN {
+                return None;
+            }
+        )*
+
+        id_tuple_checks!(#inner $self $($restN),* );
+    };
+}
+
+macro_rules! impl_id_tuple {
+    ( $(($n:tt, $T:ident)),* ) => {
+        impl<$($T: 'static,)*> IdTuple for ($(Id<$T>,)*) {
+            type Output<'db> = ($(&'db mut $T,)*);
+
+            fn borrow_mut<'db>(self, db: &'db mut Database) -> Option<Self::Output<'db>> {
+                // # SAFETY
+                // we have a mutable reference to the database, so there are no existing references to anything
+                // in `rows` for any table. We need only ensure we don't create multiple mutable references here to the same
+                // value.
+                id_tuple_checks!(self $($n),*);
+
+                unsafe {
+                    Some((
+                        db.tables.get_typed_table_ref().rows[self.0.index()].as_mut_unchecked(),
+                        db.tables.get_typed_table_ref().rows[self.1.index()].as_mut_unchecked(),
+                    ))
+                }
+            }
+        }
+    }
+}
+
+all_tuples_enumerated!(impl_id_tuple, 2, 2, T);

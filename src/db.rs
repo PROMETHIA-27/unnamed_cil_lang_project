@@ -2,7 +2,7 @@
 
 use std::any::{Any, TypeId};
 use std::borrow::Borrow;
-use std::cell::{Ref, RefCell};
+use std::cell::{Ref, RefCell, UnsafeCell};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -108,7 +108,17 @@ impl Database {
     }
 
     pub fn get<T: 'static>(&self, id: Id<T>) -> &T {
-        &self.tables.get_typed_table_ref::<T>().rows[id.index()]
+        // # SAFETY
+        // we have an immutable reference to the DB, so this is valid (any borrows through the UnsafeCell borrow from the entire DB)
+        unsafe { self.tables.get_typed_table_ref::<T>().rows[id.index()].as_ref_unchecked() }
+    }
+
+    pub fn get_mut<T: 'static>(&mut self, id: Id<T>) -> &mut T {
+        self.tables.get_typed_table::<T>().rows[id.index()].get_mut()
+    }
+
+    pub fn get_disjoint<'db, Id: IdTuple>(&'db mut self, id: Id) -> Option<Id::Output<'db>> {
+        id.borrow_mut(self)
     }
 
     fn insert<T: 'static>(&mut self, value: T, deps: &[TypelessId]) -> Id<T> {
@@ -123,7 +133,7 @@ impl Database {
         let table = self.tables.get_typed_table::<T>();
 
         let index = u32::try_from(table.rows.len()).unwrap();
-        table.rows.push(value);
+        table.rows.push(UnsafeCell::new(value));
         table.revision.push(Revision::new(self.revision));
         assert_eq!(table.revision.len() - 1, index as usize);
         table.dependencies.push(Dependencies(deps.to_vec()));
@@ -137,7 +147,7 @@ impl Database {
 
     fn update_internal<T: 'static>(&mut self, id: TypelessId, value: T) {
         let table = self.tables.get_typed_table::<T>();
-        *table.rows.get_mut(id.index()).unwrap() = value;
+        *table.rows.get_mut(id.index()).unwrap() = UnsafeCell::new(value);
         *table.revision.get_mut(id.index()).unwrap() = Revision::new(self.revision);
     }
 
@@ -219,6 +229,14 @@ impl<T: 'static> Id<T> {
     }
 }
 
+impl<T1: 'static, T2: 'static> PartialEq<Id<T2>> for Id<T1> {
+    fn eq(&self, other: &Id<T2>) -> bool {
+        TypeId::of::<T1>() == TypeId::of::<T2>() && self.index == other.index
+    }
+}
+
+impl<T: 'static> Eq for Id<T> {}
+
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub struct TypelessId {
     index: u32,
@@ -240,6 +258,12 @@ impl TypelessId {
     fn index(self) -> usize {
         usize::try_from(self.index).unwrap()
     }
+}
+
+pub trait IdTuple: Sized {
+    type Output<'db>;
+
+    fn borrow_mut<'db>(self, db: &'db mut Database) -> Option<Self::Output<'db>>;
 }
 
 #[cfg(test)]

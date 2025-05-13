@@ -1,6 +1,6 @@
 use std::any::{Any, TypeId};
 use std::borrow::Borrow;
-use std::cell::{Ref, RefCell};
+use std::cell::{Ref, RefCell, UnsafeCell};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -46,7 +46,7 @@ impl Tables {
 }
 
 pub struct Table<T> {
-    pub rows: Vec<T>,
+    pub rows: Vec<UnsafeCell<T>>,
     pub dependencies: Vec<Dependencies>,
     pub revision: Vec<Revision>,
 }

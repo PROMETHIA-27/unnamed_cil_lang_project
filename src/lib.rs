@@ -1,4 +1,4 @@
-#![feature(try_blocks)]
+#![feature(try_blocks, unsafe_cell_access)]
 
 use std::io;
 use std::path::Path;
@@ -13,7 +13,7 @@ use logos::Lexer;
 use miette::Diagnostic;
 use parsing::{Ast, ParseError, Parser, Span, Token, span};
 use snafu::{ResultExt, Snafu};
-use utils::{CloneErrorExt, CloneResultExt};
+use utils::CloneResultExt;
 
 mod db;
 mod diagnostic_chain;
@@ -67,22 +67,29 @@ fn parse(query: &mut Query, source: Id<String>) -> Result<Ast, CompileError> {
     })
 }
 
-fn compile_assembly(query: &mut Query, source: Id<String>) -> Result<Assembly, CompileError> {
+fn compile_assembly(
+    query: &mut Query,
+    asm: Id<Assembly>,
+    source: Id<String>,
+) -> Result<(), CompileError> {
     let ast = query.query(parse, (source,));
-    let ast = query.get(ast).as_ref().clone_err()?;
 
-    let mut asm = Assembly::default();
+    let (asm, &mut ref ast) = query.get_disjoint((asm, ast)).unwrap();
+    let ast = ast.clone_err()?;
 
-    lower_ast(&mut asm, ast).map_err(|errors| CompileError::CompilationFailed { errors })?;
+    lower_ast(asm, ast).map_err(|errors| CompileError::CompilationFailed { errors })?;
 
-    Ok(asm)
+    Ok(())
 }
 
 pub fn compile_dll(source: &str) -> Result<(), CompileError> {
     let mut db = Database::new();
     let src = db.root(source.to_string());
-    let asm = db.query(compile_assembly, (src,));
-    let asm = db.get(asm).clone_err()?;
+    let asm = db.root(Assembly::default());
+    let result = db.query(compile_assembly, (asm, src));
+    db.get(result).clone_err()?;
+
+    let asm = db.get(asm);
 
     let mut exporter = ILExporter::new(IlasmFlavour::Modern, true);
     exporter
