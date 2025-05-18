@@ -15,7 +15,7 @@ use parsing::{Ast, ParseError, Parser, Span, Token, span};
 use snafu::{ResultExt, Snafu};
 use utils::CloneResultExt;
 
-mod db;
+// mod db;
 mod diagnostic_chain;
 mod highlighting;
 mod ir;
@@ -73,9 +73,7 @@ fn compile_assembly(
     source: Id<String>,
 ) -> Result<(), CompileError> {
     let ast = query.query(parse, (source,));
-
-    let (asm, &mut ref ast) = query.get_disjoint((asm, ast)).unwrap();
-    let ast = ast.clone_err()?;
+    let ast = query.get(ast).clone_err()?;
 
     lower_ast(asm, ast).map_err(|errors| CompileError::CompilationFailed { errors })?;
 

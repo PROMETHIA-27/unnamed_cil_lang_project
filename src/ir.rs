@@ -5,6 +5,7 @@ use cilly::{
 use miette::Diagnostic;
 use snafu::{ResultExt, Snafu};
 
+use crate::db::{Id, Query};
 use crate::parsing::{Ast, Const, Expr, FunctionDef, FunctionDefError, Item, ParseError};
 
 #[derive(Clone, Debug)]
@@ -33,7 +34,7 @@ pub enum CompileAstError {
     },
 }
 
-pub fn lower_ast(asm: &mut Assembly, ast: &Ast) -> Result<(), CompileErrors> {
+pub fn lower_ast(query: &mut Query, asm: Id<Assembly>, ast: Id<Ast>) -> Result<(), CompileErrors> {
     let mut errors = None;
 
     let mut post_error = |error: CompileAstError| match &mut errors {
@@ -101,9 +102,10 @@ pub struct CompileFunctionDefError {
 }
 
 pub fn lower_function_def(
-    asm: &mut Assembly,
+    query: &mut Query,
+    asm: Id<Assembly>,
     def: &FunctionDef,
-) -> Result<(), CompileFunctionDefError> {
+) -> Result<MethodDef, CompileFunctionDefError> {
     let mut block_id = BlockIdCounter(0);
 
     let mut body = MethodImpl::MethodBody {
@@ -165,12 +167,7 @@ pub struct CompileExprError {
     source: ParseError,
 }
 
-pub fn lower_expr(
-    asm: &mut Assembly,
-    body: &mut MethodImpl,
-    expr: &Expr,
-    id_counter: &mut BlockIdCounter,
-) -> Result<CilNodeOrRoot, CompileExprError> {
+pub fn lower_expr(asm: &mut Assembly, expr: &Expr) -> Result<CilNodeOrRoot, CompileExprError> {
     Ok(match expr {
         Expr::Literal(value) => {
             CilNodeOrRoot::Node(asm.alloc_node(CILNode::Const(Box::new(match value {
@@ -178,33 +175,33 @@ pub fn lower_expr(
             }))))
         }
         Expr::Return(Some(value)) => {
-            let return_value = lower_expr(asm, body, value, id_counter)?.unwrap_node();
+            let return_value = lower_expr(asm, value)?.unwrap_node();
             CilNodeOrRoot::Root(asm.alloc_root(CILRoot::Ret(return_value)))
         }
         Expr::Return(None) => CilNodeOrRoot::Root(asm.alloc_root(CILRoot::VoidRet)),
         Expr::Add(lhs, rhs) => {
-            let lhs = lower_expr(asm, body, lhs, id_counter)?.unwrap_node();
-            let rhs = lower_expr(asm, body, rhs, id_counter)?.unwrap_node();
+            let lhs = lower_expr(asm, lhs)?.unwrap_node();
+            let rhs = lower_expr(asm, rhs)?.unwrap_node();
             CilNodeOrRoot::Node(asm.alloc_node(CILNode::BinOp(lhs, rhs, BinOp::Add)))
         }
         Expr::Subtract(lhs, rhs) => {
-            let lhs = lower_expr(asm, body, lhs, id_counter)?.unwrap_node();
-            let rhs = lower_expr(asm, body, rhs, id_counter)?.unwrap_node();
+            let lhs = lower_expr(asm, lhs)?.unwrap_node();
+            let rhs = lower_expr(asm, rhs)?.unwrap_node();
             CilNodeOrRoot::Node(asm.alloc_node(CILNode::BinOp(lhs, rhs, BinOp::Sub)))
         }
         Expr::Multiply(lhs, rhs) => {
-            let lhs = lower_expr(asm, body, lhs, id_counter)?.unwrap_node();
-            let rhs = lower_expr(asm, body, rhs, id_counter)?.unwrap_node();
+            let lhs = lower_expr(asm, lhs)?.unwrap_node();
+            let rhs = lower_expr(asm, rhs)?.unwrap_node();
             CilNodeOrRoot::Node(asm.alloc_node(CILNode::BinOp(lhs, rhs, BinOp::Mul)))
         }
         Expr::Divide(lhs, rhs) => {
-            let lhs = lower_expr(asm, body, lhs, id_counter)?.unwrap_node();
-            let rhs = lower_expr(asm, body, rhs, id_counter)?.unwrap_node();
+            let lhs = lower_expr(asm, lhs)?.unwrap_node();
+            let rhs = lower_expr(asm, rhs)?.unwrap_node();
             CilNodeOrRoot::Node(asm.alloc_node(CILNode::BinOp(lhs, rhs, BinOp::Div)))
         }
         Expr::Modulo(lhs, rhs) => {
-            let lhs = lower_expr(asm, body, lhs, id_counter)?.unwrap_node();
-            let rhs = lower_expr(asm, body, rhs, id_counter)?.unwrap_node();
+            let lhs = lower_expr(asm, lhs)?.unwrap_node();
+            let rhs = lower_expr(asm, rhs)?.unwrap_node();
             CilNodeOrRoot::Node(asm.alloc_node(CILNode::BinOp(lhs, rhs, BinOp::Rem)))
         }
         Expr::Error(err) => Err(err.clone()).context(CompileExprSnafu)?,

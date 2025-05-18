@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+aether_qcf = { version = "0.1.0", path = "../aether_qcf", features = ["nightly"] }
 boxcar = "0.2.11"
 cilly = { git = "https://github.com/PROMETHIA-27/rustc_codegen_clr.git", version = "0.1.1" }
 logos = "0.15.0"

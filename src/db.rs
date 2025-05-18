@@ -2,12 +2,13 @@
 
 use std::any::{Any, TypeId};
 use std::borrow::Borrow;
-use std::cell::{Ref, RefCell, UnsafeCell};
+use std::cell::{Cell, Ref, RefCell, UnsafeCell};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut, Index, IndexMut};
 use std::rc::Rc;
+use std::sync::{LazyLock, OnceLock};
 
 use impls::{IntoQueryBox, QueryCache};
 use memo::MemoKey;
@@ -20,6 +21,8 @@ mod query;
 mod tables;
 
 pub use query::Query;
+
+use crate::parsing::{Ast, Expr};
 
 // TODO: Reuse allocations throughout the module, don't allocate every query for example
 pub struct Database {
@@ -310,5 +313,12 @@ mod test {
         db.query(goob, (unit, unit));
 
         assert!(!goobed.get());
+    }
+
+    #[test]
+    fn disjoint_cant_overlap() {
+        let mut db = Database::new();
+        let n = db.root(12);
+        assert!(db.get_disjoint((n, n)).is_none());
     }
 }
