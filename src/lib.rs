@@ -4,24 +4,37 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use aether_qcf::{QueryKey, qcf_database};
 use cilly::asm::Assembly;
 use cilly::il_exporter::ILExporter;
-use cilly::{Exporter, IlasmFlavour};
-use db::{Database, Id, Query};
+use cilly::{Exporter, IlasmFlavour, MethodDef};
+use db::{DatabaseItem, Id};
 use ir::{CompileErrors, lower_ast};
 use logos::Lexer;
 use miette::Diagnostic;
-use parsing::{Ast, ParseError, Parser, Span, Token, span};
+use parsing::{Ast, Const, Expr, FunctionDef, Item, ParseError, Parser, Span, Token, span};
 use snafu::{ResultExt, Snafu};
-use utils::CloneResultExt;
 
-// mod db;
 mod diagnostic_chain;
 mod highlighting;
 mod ir;
 mod parsing;
 mod reporter;
 mod utils;
+
+#[qcf_database]
+#[types(
+    intern(String),
+    Ast,
+    Item,
+    FunctionDef,
+    Expr,
+    intern(Const),
+    Option<MethodDef>,
+    Vec<MethodDef>,
+    Vec<Id<Item>>,
+)]
+pub struct Database;
 
 #[derive(Clone, Debug, Diagnostic, Snafu)]
 pub enum CompileError {
@@ -43,9 +56,38 @@ pub enum CompileError {
     },
 }
 
-fn parse(query: &mut Query, source: Id<String>) -> Result<Ast, CompileError> {
-    let source = query.get(source);
-    let mut lexer = Lexer::<Token>::new(source);
+// TODO: Catch and report queries that return nothing
+// TODO: Track queries that access unreported Ids
+const parse_QUERY_ID: QueryKey = QueryKey {
+    file: file!(),
+    line: line!(),
+    column: column!(),
+};
+macro_rules! parse {
+    ($_0:expr) => {{
+        use aether_qcf::QueryResult;
+
+        let _0: Id<String> = $_0;
+        let key = db::MemoKey {
+            query: parse_QUERY_ID,
+            args: ::std::vec![_0.typeless()],
+        };
+
+        if let ::std::option::Option::Some(memoized) =
+            db::Database_INSTANCE.memo.read(&key, |_, id| *id)
+        {
+            ::aether_qcf::QueryResult::wrap(memoized.typed().unwrap())
+        } else {
+            let last = db::Database_QUERY_STACK.replace(::std::option::Option::Some(key));
+            let identifier = db::DatabaseQueryIdentifier { last };
+            let result = $crate::parse(_0).extract();
+            identifier.end_with(result);
+            result
+        }
+    }};
+}
+fn parse(source: Id<String>) -> Result<Id<Ast>, CompileError> {
+    let mut lexer = Lexer::<Token>::new(&source);
 
     let mut parser = Parser::new();
     while let Some(tok) = lexer.next() {
@@ -62,36 +104,39 @@ fn parse(query: &mut Query, source: Id<String>) -> Result<Ast, CompileError> {
         }
     }
 
-    parser.end_of_input().context(InvalidEofSnafu {
-        span: span(source.len() - 1, source.len() - 1),
-    })
+    parser
+        .end_of_input()
+        .map(|it| it.alloc())
+        .context(InvalidEofSnafu {
+            span: span(source.len() - 1, source.len() - 1),
+        })
 }
 
 fn compile_assembly(
-    query: &mut Query,
-    asm: Id<Assembly>,
+    asm: &mut Assembly,
     source: Id<String>,
-) -> Result<(), CompileError> {
-    let ast = query.query(parse, (source,));
-    let ast = query.get(ast).clone_err()?;
+) -> Result<Id<Vec<MethodDef>>, CompileError> {
+    query!(source);
 
-    lower_ast(asm, ast).map_err(|errors| CompileError::CompilationFailed { errors })?;
+    let ast = parse!(source)?;
 
-    Ok(())
+    let defs = lower_ast(asm, ast).map_err(|errors| CompileError::CompilationFailed { errors })?;
+
+    Ok(defs)
 }
 
 pub fn compile_dll(source: &str) -> Result<(), CompileError> {
-    let mut db = Database::new();
-    let src = db.root(source.to_string());
-    let asm = db.root(Assembly::default());
-    let result = db.query(compile_assembly, (asm, src));
-    db.get(result).clone_err()?;
+    let src = source.to_string().alloc();
+    let mut asm = Assembly::default();
+    let defs = compile_assembly(&mut asm, src)?;
 
-    let asm = db.get(asm);
+    for def in &*defs {
+        asm.new_method(def.clone());
+    }
 
     let mut exporter = ILExporter::new(IlasmFlavour::Modern, true);
     exporter
-        .export(asm, Path::new("test.dll"))
+        .export(&asm, Path::new("test.dll"))
         .map_err(Arc::new)
         .context(ILExportSnafu)?;
 
@@ -103,7 +148,7 @@ mod test {
     use crate::reporter::Reporter;
     use crate::{CompileError, compile_dll};
     use miette::{GraphicalTheme, NamedSource, Result, ThemeCharacters, ThemeStyles};
-    use owo_colors::OwoColorize;
+    use owo_colors::{OwoColorize, Style};
 
     #[test]
     fn make_dll() -> Result<(), ()> {
@@ -119,7 +164,10 @@ mod test {
                             error: "".to_string(),
                             ..ThemeCharacters::unicode()
                         },
-                        styles: ThemeStyles::ansi(),
+                        styles: ThemeStyles {
+                            help: Style::new().bold().bright_cyan(),
+                            ..ThemeStyles::ansi()
+                        },
                     }),
             )
         }))

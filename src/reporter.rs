@@ -6,6 +6,7 @@ use miette::{
     ThemeCharacters,
 };
 use owo_colors::{OwoColorize, Style, StyledList};
+use textwrap::WordSplitter;
 
 use crate::diagnostic_chain::{DiagnosticChain, ErrorKind};
 use crate::highlighting::Highlighter;
@@ -420,11 +421,11 @@ impl Reporter {
                         if let Some(help) = diagnostic.help() {
                             let width = self.termwidth.saturating_sub(2);
                             let mut initial_indent =
-                                "  help: ".style(self.theme.styles.help).to_string();
+                                " help: ".style(self.theme.styles.help).to_string();
                             if !is_first { initial_indent.insert_str(0, "      ") };
                             let mut opts = textwrap::Options::new(width)
                                 .initial_indent(&initial_indent)
-                                .subsequent_indent("        ")
+                                .subsequent_indent("                     ")
                                 .break_words(self.break_words);
                             if let Some(word_separator) = self.word_separator {
                                 opts = opts.word_separator(word_separator);
@@ -760,7 +761,7 @@ impl Reporter {
                 }
             }
         }
-        writeln!(
+        write!(
             f,
             "{}{}{}",
             " ".repeat(linum_width + 2),
