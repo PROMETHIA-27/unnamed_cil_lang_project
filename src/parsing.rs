@@ -6,37 +6,35 @@ use pomelo::pomelo;
 pub use parser::*;
 use snafu::Snafu;
 
-use crate::db::{DatabaseItem, Id};
-
 #[derive(Debug)]
 pub struct Ast {
-    pub items: Id<Vec<Id<Item>>>,
+    pub items: Vec<Item>,
 }
 
 #[derive(Debug)]
 pub enum Item {
-    FunctionDef(Id<FunctionDef>),
+    FunctionDef(FunctionDef),
     FunctionDefError(FunctionDefError),
     Error(ParseError),
 }
 
 #[derive(Debug)]
 pub struct FunctionDef {
-    pub name: Id<String>,
-    pub body: Id<Expr>,
-    pub return_type: Option<Spanned<Id<String>>>,
+    pub name: String,
+    pub body: Expr,
+    pub return_type: Option<Spanned<String>>,
 }
 
 #[derive(Debug)]
 pub enum Expr {
-    Literal(Id<Const>),
-    Return(Option<Id<Expr>>),
+    Literal(Const),
+    Return(Option<Box<Expr>>),
     Error(ExprError),
-    Add(Id<Expr>, Id<Expr>),
-    Subtract(Id<Expr>, Id<Expr>),
-    Multiply(Id<Expr>, Id<Expr>),
-    Divide(Id<Expr>, Id<Expr>),
-    Modulo(Id<Expr>, Id<Expr>),
+    Add(Box<Expr>, Box<Expr>),
+    Subtract(Box<Expr>, Box<Expr>),
+    Multiply(Box<Expr>, Box<Expr>),
+    Divide(Box<Expr>, Box<Expr>),
+    Modulo(Box<Expr>, Box<Expr>),
 }
 
 #[derive(Clone, Diagnostic, Debug, Snafu)]
@@ -55,7 +53,7 @@ pub enum ExprError {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub enum Const {
-    Number(Id<String>),
+    Number(String),
 }
 
 #[derive(Clone, Debug)]
@@ -338,7 +336,7 @@ pomelo! {
 
     %type ast Ast;
     %type items Ast;
-    %type items_builder Vec<Id<Item>>;
+    %type items_builder Vec<Item>;
     %type item Item;
     %type function_def Result<FunctionDef, FunctionDefError>;
     %type function_return_type (Span, String);
@@ -352,14 +350,14 @@ pomelo! {
 
     ast ::= items;
 
-    items ::= items_builder(items) { Ast { items: items.alloc() } }
+    items ::= items_builder(items) { Ast { items: items } }
 
-    items_builder ::= item(item) { vec![item.alloc()] }
-    items_builder ::= items_builder(mut items) item(item) { items.push(item.alloc()); items }
+    items_builder ::= item(item) { vec![item] }
+    items_builder ::= items_builder(mut items) item(item) { items.push(item); items }
 
     item ::= function_def(def) {
         match def {
-            Ok(def) => Item::FunctionDef(def.alloc()),
+            Ok(def) => Item::FunctionDef(def),
             Err(err) => Item::FunctionDefError(err),
         }
     }
@@ -376,9 +374,9 @@ pomelo! {
 
     function_def ::= Func Ident(name) LParen RParen function_return_type?(return_type) Lambdarrow expr(body) {
         Ok(FunctionDef {
-            name: name.1.to_string().alloc(),
-            body: body.alloc(),
-            return_type: return_type.map(|(span, str)| (span, str.alloc())).map(Spanned::from),
+            name: name.1.to_string(),
+            body,
+            return_type: return_type.map(|(span, str)| (span, str)).map(Spanned::from),
         })
     }
 
@@ -386,11 +384,11 @@ pomelo! {
         (span, return_type.to_string())
     }
 
-    expr ::= expr(lhs) Plus expr(rhs) { Expr::Add(lhs.alloc(), rhs.alloc()) }
-    expr ::= expr(lhs) Minus expr(rhs) { Expr::Subtract(lhs.alloc(), rhs.alloc()) }
-    expr ::= expr(lhs) Asterisk expr(rhs) { Expr::Multiply(lhs.alloc(), rhs.alloc()) }
-    expr ::= expr(lhs) Slash expr(rhs) { Expr::Divide(lhs.alloc(), rhs.alloc()) }
-    expr ::= expr(lhs) Modulo expr(rhs) { Expr::Modulo(lhs.alloc(), rhs.alloc()) }
+    expr ::= expr(lhs) Plus expr(rhs) { Expr::Add(Box::new(lhs), Box::new(rhs)) }
+    expr ::= expr(lhs) Minus expr(rhs) { Expr::Subtract(Box::new(lhs), Box::new(rhs)) }
+    expr ::= expr(lhs) Asterisk expr(rhs) { Expr::Multiply(Box::new(lhs), Box::new(rhs)) }
+    expr ::= expr(lhs) Slash expr(rhs) { Expr::Divide(Box::new(lhs), Box::new(rhs)) }
+    expr ::= expr(lhs) Modulo expr(rhs) { Expr::Modulo(Box::new(lhs), Box::new(rhs)) }
     expr ::= Asterisk expr(value) { value }
     expr ::= atom(atom) { atom.1 };
 
@@ -401,11 +399,11 @@ pomelo! {
         })
     }
 
-    atom ::= constant(value) { value.map(|value| Expr::Literal(value.alloc())) }
-    atom ::= Return(start) LParen expr?(value) RParen(end) { start.to(end).of(Expr::Return(value.map(DatabaseItem::alloc))) }
+    atom ::= constant(value) { value.map(|value| Expr::Literal(value)) }
+    atom ::= Return(start) LParen expr?(value) RParen(end) { start.to(end).of(Expr::Return(value.map(Box::new))) }
     atom ::= error(source) { source.span().of(Expr::Error(ExprError::Parse { source })) }
 
-    constant ::= Number((span, value)) { span.of(Const::Number(value.to_string().alloc())) }
+    constant ::= Number((span, value)) { span.of(Const::Number(value.to_string())) }
 }
 
 #[cfg(test)]
