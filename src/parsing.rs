@@ -18,6 +18,13 @@ pub enum Item {
     Error(ParseError),
 }
 
+#[derive(Clone, Diagnostic, Debug, Snafu)]
+pub enum ItemError {
+    #[snafu(display("unexpected top-level expression"))]
+    #[diagnostic(help("was this meant to be part of the previous item?"))]
+    UnexpectedExpr { exprs: Vec<Expr> },
+}
+
 #[derive(Debug)]
 pub struct FunctionDef {
     pub name: String,
@@ -25,7 +32,7 @@ pub struct FunctionDef {
     pub return_type: Option<Spanned<String>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Expr {
     Literal(Const),
     Return(Option<Box<Expr>>),
@@ -43,8 +50,8 @@ pub enum ExprError {
     Parse { source: ParseError },
     // TODO: If the expressions are numbers or strings, provide more relevant possibilities than
     // `;` or `()`
-    #[snafu(display("invalid expression placement"))]
-    #[diagnostic(help("are you missing a `;` or `()` pair?"))]
+    #[snafu(display("expressions cannot be placed consecutively without a `;` in between"))]
+    #[diagnostic(help("are you missing a `;` in between?"))]
     InvalidPlacement {
         #[label("unexpected expression")]
         span: Span,
@@ -72,6 +79,7 @@ impl std::fmt::Display for ExpectedTokens {
             let display_str = match token {
                 "Number" => "a number",
                 "Ident" => "an identifier",
+                "Newline" => "a newline",
                 "Whitespace" => "whitespace",
                 "Equals" => "`=`",
                 "Lambdarrow" => "`=>`",
@@ -104,13 +112,17 @@ impl std::fmt::Display for ExpectedTokens {
             }
         }
 
+        if output.is_empty() {
+            output.push_str("nothing");
+        }
+
         f.write_str(&output)
     }
 }
 
 #[derive(Clone, Diagnostic, Debug, Snafu)]
 pub enum ParseError {
-    #[snafu(display("expected {expected}; got `{token}`"))]
+    #[snafu(display("expected {expected}, got `{token}`"))]
     UnexpectedToken {
         #[label("unexpected token")]
         span: Span,
@@ -253,6 +265,7 @@ pomelo! {
                 match self {
                     Token::Number((_, num)) => fmt.write_str(num),
                     Token::Ident((_, ident)) => fmt.write_str(ident),
+                    Token::Newline(_) => fmt.write_str("\\n"),
                     Token::Whitespace((_, _)) => fmt.write_str(" "),
                     Token::Semicolon(_) => fmt.write_str(";"),
                     Token::Equals(_) => fmt.write_str("="),
@@ -315,6 +328,7 @@ pomelo! {
     // !! Remember to update `ExpectedTokens`'s `Display` impl when adding new tokens
     %type #[regex(r"[0-9]+", span)] Number &'s str;
     %type #[regex(r"[a-zA-Z0-9_]*[a-zA-Z_][a-zA-Z0-9_]*", span)] Ident &'s str;
+    %type #[regex(r"\s*\n\s*", priority = 3, callback = only_span)] Newline;
     %type #[regex(r"\s+", span)] Whitespace &'s str;
 
     %type #[token("func", only_span)] Func;
@@ -334,6 +348,7 @@ pomelo! {
 
     %type Invalid &'s str;
 
+    %type program Ast;
     %type ast Ast;
     %type items Ast;
     %type items_builder Vec<Item>;
@@ -348,12 +363,11 @@ pomelo! {
     %left Plus Minus;
     %left Asterisk Slash Modulo;
 
-    ast ::= items;
+    program ::= ast(ast) { ast }
 
-    items ::= items_builder(items) { Ast { items: items } }
-
-    items_builder ::= item(item) { vec![item] }
-    items_builder ::= items_builder(mut items) item(item) { items.push(item); items }
+    ast ::= ast(mut ast) item(item) { ast.items.push(item); ast }
+    ast ::= ast(ast) Newline { ast }
+    ast ::= { Ast { items: vec![] }}
 
     item ::= function_def(def) {
         match def {
@@ -371,6 +385,7 @@ pomelo! {
     }
 
     item ::= error(err) { Item::Error(err) }
+    // item ::= expr(expr) { panic!() }
 
     function_def ::= Func Ident(name) LParen RParen function_return_type?(return_type) Lambdarrow expr(body) {
         Ok(FunctionDef {
@@ -401,7 +416,7 @@ pomelo! {
 
     atom ::= constant(value) { value.map(|value| Expr::Literal(value)) }
     atom ::= Return(start) LParen expr?(value) RParen(end) { start.to(end).of(Expr::Return(value.map(Box::new))) }
-    atom ::= error(source) { source.span().of(Expr::Error(ExprError::Parse { source })) }
+    // atom ::= error(source) { source.span().of(Expr::Error(ExprError::Parse { source })) }
 
     constant ::= Number((span, value)) { span.of(Const::Number(value.to_string())) }
 }

@@ -39,7 +39,7 @@ pub enum CompileError {
     },
 }
 
-fn parse(source: String) -> Result<Ast, CompileError> {
+fn parse(source: String, config: &CompileConfig) -> Result<Ast, CompileError> {
     let mut lexer = Lexer::<Token>::new(&source);
 
     let mut parser = Parser::new();
@@ -57,23 +57,36 @@ fn parse(source: String) -> Result<Ast, CompileError> {
         }
     }
 
-    parser.end_of_input().context(InvalidEofSnafu {
+    let ast = parser.end_of_input().context(InvalidEofSnafu {
         span: span(source.len() - 1, source.len() - 1),
-    })
+    });
+
+    println!("Dumping AST: {ast:#?}");
+
+    ast
 }
 
-fn compile_assembly(asm: &mut Assembly, source: String) -> Result<Vec<MethodDef>, CompileError> {
-    let ast = parse(source)?;
+fn compile_assembly(
+    asm: &mut Assembly,
+    source: String,
+    config: &CompileConfig,
+) -> Result<Vec<MethodDef>, CompileError> {
+    let ast = parse(source, config)?;
 
     let defs = lower_ast(asm, ast).map_err(|errors| CompileError::CompilationFailed { errors })?;
 
     Ok(defs)
 }
 
-pub fn compile_dll(source: &str) -> Result<(), CompileError> {
+#[derive(Default)]
+pub struct CompileConfig {
+    pub dump_ast: bool,
+}
+
+pub fn compile_dll(source: &str, config: &CompileConfig) -> Result<(), CompileError> {
     let src = source.to_string();
     let mut asm = Assembly::default();
-    let defs = compile_assembly(&mut asm, src)?;
+    let defs = compile_assembly(&mut asm, src, config)?;
 
     for def in &*defs {
         asm.new_method(def.clone());
@@ -91,7 +104,7 @@ pub fn compile_dll(source: &str) -> Result<(), CompileError> {
 #[cfg(test)]
 mod test {
     use crate::reporter::Reporter;
-    use crate::{CompileError, compile_dll};
+    use crate::{CompileConfig, CompileError, compile_dll};
     use miette::{GraphicalTheme, NamedSource, Result, ThemeCharacters, ThemeStyles};
     use owo_colors::{OwoColorize, Style};
 
@@ -121,12 +134,18 @@ mod test {
         let src = "
         func a() -> int => 12
 
-        func morbius_sweep() => 400 % 7 + 20 / 5
+        func morbius_sweep() => 400 7 + 20 / 5
 
         func munk() -> foo => ******1 + 1
         ";
 
-        let result = compile_dll(src);
+        let result = compile_dll(
+            src,
+            &CompileConfig {
+                dump_ast: true,
+                ..Default::default()
+            },
+        );
 
         match result {
             Ok(()) => Ok(()),

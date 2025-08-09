@@ -38,6 +38,7 @@ impl miette::highlighters::HighlighterState for HighlightState {
             match tok {
                 Token::Number((_, val)) => styles.push(Style::new().yellow().style(val)),
                 Token::Ident((_, val)) => styles.push(Style::new().bright_cyan().style(val)),
+                Token::Newline(_) => styles.push(default_style.style("\\n")),
                 Token::Whitespace((_, val)) => styles.push(default_style.style(val)),
                 Token::Semicolon(_) => styles.push(punct_style.style(";")),
                 Token::Equals(_) => styles.push(keyword_style.style("=")),
