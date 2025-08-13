@@ -57,6 +57,10 @@ fn parse(source: String, config: &CompileConfig) -> Result<Ast, CompileError> {
         }
     }
 
+    parser
+        .parse(Token::EndOfFile(lexer.span().into()))
+        .context(ParseFailedSnafu)?;
+
     let ast = parser.end_of_input().context(InvalidEofSnafu {
         span: span(source.len() - 1, source.len() - 1),
     });
@@ -132,11 +136,14 @@ mod test {
         .unwrap();
 
         let src = "
-        func a() -> int => 12
+        func a() -> int 
+            12
 
-        func morbius_sweep() => 400 7 + 20 / 5
+        func morbius_sweep() 
+            400 7 + 20 / 5
 
-        func munk() -> foo => ******1 + 1
+        func munk() -> foo 
+            ******1 + 1
         ";
 
         let result = compile_dll(

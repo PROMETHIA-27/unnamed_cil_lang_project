@@ -6,6 +6,27 @@ use pomelo::pomelo;
 pub use parser::*;
 use snafu::Snafu;
 
+pub enum TreeKind {
+    File,
+    Function,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Modulo,
+    TypeExpr,
+}
+
+pub struct Tree<'s> {
+    kind: TreeKind,
+    children: Vec<Child<'s>>,
+}
+
+pub enum Child<'s> {
+    Token(Token<'s>),
+    Tree(Tree<'s>),
+}
+
 #[derive(Debug)]
 pub struct Ast {
     pub items: Vec<Item>,
@@ -84,6 +105,7 @@ impl std::fmt::Display for ExpectedTokens {
                 "Equals" => "`=`",
                 "Lambdarrow" => "`=>`",
                 "Func" => "`func`",
+                "End" => "`end`",
                 "RArrow" => "`->`",
                 "LParen" => "`(`",
                 "RParen" => "`)`",
@@ -95,6 +117,7 @@ impl std::fmt::Display for ExpectedTokens {
                 "Modulo" => "`%`",
                 "Semicolon" => "`;`",
                 "Invalid" => "`{ERROR}`",
+                "EndOfFile" => "end of file",
                 _ => unreachable!(
                     "the language author forgot to add the token `{token}` to the display string list"
                 ),
@@ -179,8 +202,8 @@ pub enum FunctionDefError {
         #[diagnostic_source]
         source: ParseError,
     },
-    #[snafu(display("missing `=>` after function"))]
-    Lambdarrow {
+    #[snafu(display("body of function should be a sequence of expressions"))]
+    Body {
         #[diagnostic_source]
         source: ParseError,
     },
@@ -275,11 +298,13 @@ pomelo! {
                     Token::LParen(_) => fmt.write_str("("),
                     Token::RParen(_) => fmt.write_str(")"),
                     Token::Return(_) => fmt.write_str("return"),
+                    Token::End(_) => fmt.write_str("end"),
                     Token::Plus(_) => fmt.write_str("+"),
                     Token::Minus(_) => fmt.write_str("-"),
                     Token::Asterisk(_) => fmt.write_str("*"),
                     Token::Slash(_) => fmt.write_str("/"),
                     Token::Modulo(_) => fmt.write_str("%"),
+                    Token::EndOfFile(_) => fmt.write_str("end of file"),
                     Token::Invalid((_, tok)) => fmt.write_str(tok),
                 }
             }
@@ -333,6 +358,7 @@ pomelo! {
 
     %type #[token("func", only_span)] Func;
     %type #[token("return", only_span)] Return;
+    %type #[token("end", only_span)] End;
 
     %type #[token("(", only_span)] LParen;
     %type #[token(")", only_span)] RParen;
@@ -345,13 +371,12 @@ pomelo! {
     %type #[token(";", only_span)] Semicolon;
     %type #[token("->", only_span)] RArrow;
     %type #[token("=>", only_span)] Lambdarrow;
+    %type EndOfFile;
 
     %type Invalid &'s str;
 
     %type program Ast;
     %type ast Ast;
-    %type items Ast;
-    %type items_builder Vec<Item>;
     %type item Item;
     %type function_def Result<FunctionDef, FunctionDefError>;
     %type function_return_type (Span, String);
@@ -381,13 +406,13 @@ pomelo! {
     item ::= Func Ident(name) error(source) { Item::FunctionDefError(FunctionDefError::LParen { source }) }
     item ::= Func Ident(name) LParen error(source) { Item::FunctionDefError(FunctionDefError::RParen { source }) }
     item ::= Func Ident(name) LParen RParen function_return_type?(return_type) error(source) {
-        Item::FunctionDefError(FunctionDefError::Lambdarrow { source })
+        Item::FunctionDefError(FunctionDefError::Body { source })
     }
 
     item ::= error(err) { Item::Error(err) }
     // item ::= expr(expr) { panic!() }
 
-    function_def ::= Func Ident(name) LParen RParen function_return_type?(return_type) Lambdarrow expr(body) {
+    function_def ::= Func Ident(name) LParen RParen function_return_type?(return_type) Newline? expr(body) Newline? End {
         Ok(FunctionDef {
             name: name.1.to_string(),
             body,

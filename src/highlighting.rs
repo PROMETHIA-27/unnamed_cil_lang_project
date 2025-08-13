@@ -53,6 +53,8 @@ impl miette::highlighters::HighlighterState for HighlightState {
                 Token::Lambdarrow(_) => styles.push(keyword_style.style("=>")),
                 Token::Return(_) => styles.push(keyword_style.style("return")),
                 Token::Func(_) => styles.push(keyword_style.style("func")),
+                Token::End(_) => styles.push(keyword_style.style("end")),
+                Token::EndOfFile(_) => (),
                 Token::Invalid((_, val)) => styles.push(error_style.style(val)),
             }
         }
